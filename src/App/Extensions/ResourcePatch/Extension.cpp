@@ -2,6 +2,7 @@
 #include "App/Extensions/Customization/Extension.hpp"
 #include "App/Extensions/Mesh/Extension.hpp"
 #include "App/Extensions/ResourceMeta/Extension.hpp"
+#include "App/Utils/CallSites.hpp"
 #include "Core/Facades/Container.hpp"
 #include "Red/Buffer.hpp"
 #include "Red/EntityBuilder.hpp"
@@ -13,6 +14,13 @@
 namespace
 {
 constexpr auto ExtensionName = "ResourcePatch";
+
+// Cyberpunk 2.51: ExtractComponentsJob is also called by a linked-template loop that 2.5 did not have. 2.5
+// patched the extraction run by the job runner only: the detour checks its return address against that call.
+struct ExtractComponentsTag {};
+using ExtractComponentsHook = App::CallSites::DirectHook<ExtractComponentsTag,
+                                                         Raw::GarmentAssembler::ExtractComponentsJob>;
+App::CallSites::ReturnSet<1> s_extractComponentsSites;
 
 constexpr auto ResourcePatchTag = Red::CName("ResourcePatch");
 constexpr auto AppearancePartsTag = Red::CName("AppearanceParts");
@@ -57,9 +65,17 @@ bool App::ResourcePatchExtension::Load()
     HookBefore<Raw::AppearanceResource::PostLoad>(&OnAppearanceResourceLoad).OrThrow();
     HookBefore<Raw::CMesh::PostLoad>(&OnMeshResourceLoad).OrThrow();
     Hook<Raw::MorphTargetMesh::PostLoad>(&OnMorphTargetResourceLoad).OrThrow();
-    HookBefore<Raw::EntityBuilder::ScheduleExtractComponentsJob>(&OnEntityPackageLoad).OrThrow();
+    HookBefore<Raw::EntityBuilder::ScheduleExtractComponents>(&OnEntityPackageLoad).OrThrow();
     HookAfter<Raw::AppearanceDefinition::ExtractPartComponents>(&OnPartPackageExtract).OrThrow();
-    HookAfter<Raw::GarmentAssembler::ExtractComponentsJob>(&OnGarmentPackageExtract).OrThrow();
+    {
+        const auto extractJob = App::CallSites::ResolveFunction(Red::AddressLib::GarmentAssembler_ExtractComponentsJob);
+        if (!App::CallSites::ResolveDirectCalls(Raw::GarmentAssembler::ExtractComponentsJobCallSites, extractJob,
+                                                s_extractComponentsSites) ||
+            !ExtractComponentsHook::Attach(extractJob, &OnGarmentPackageExtract))
+        {
+            throw std::runtime_error("Cyberpunk 2.51 garment extraction call site not found.");
+        }
+    }
     HookAfter<Raw::PersistencySystem::SetPersistentStateData>(&OnSetPersistentStateData).OrThrow();
 
     s_resourcePathRegistry = Core::Resolve<ResourcePathRegistry>();
@@ -76,9 +92,9 @@ bool App::ResourcePatchExtension::Unload()
     Unhook<Raw::AppearanceResource::PostLoad>();
     Unhook<Raw::CMesh::PostLoad>();
     Unhook<Raw::MorphTargetMesh::PostLoad>();
-    Unhook<Raw::EntityBuilder::ScheduleExtractComponentsJob>();
+    Unhook<Raw::EntityBuilder::ScheduleExtractComponents>();
     Unhook<Raw::AppearanceDefinition::ExtractPartComponents>();
-    Unhook<Raw::GarmentAssembler::ExtractComponentsJob>();
+    ExtractComponentsHook::Detach();
     Unhook<Raw::PersistencySystem::SetPersistentStateData>();
 
     return true;
@@ -737,10 +753,12 @@ void App::ResourcePatchExtension::OnMorphTargetResourceLoad(Red::MorphTargetMesh
     Raw::MorphTargetMesh::PostLoad(aMorphTarget, aParams);
 }
 
-void App::ResourcePatchExtension::OnEntityPackageLoad(Red::JobQueue& aJobQueue, void*,
-                                                      Red::EntityBuilderJobParams* aParams)
+// Cyberpunk 2.51: ScheduleExtractComponentsJob is inlined at the end of this caller, which runs it every time it
+// runs; hooking the caller before it dispatches these jobs on the same queue ahead of the extraction, as in 2.5.
+void App::ResourcePatchExtension::OnEntityPackageLoad(Red::WeakPtr<Red::EntityBuilder>& aEntityBuilderWeak,
+                                                      Red::JobQueue& aJobQueue)
 {
-    aJobQueue.Dispatch([entityBuilderWeak = aParams->entityBuilderWeak](const Red::JobGroup& aJobGroup) {
+    aJobQueue.Dispatch([entityBuilderWeak = aEntityBuilderWeak](const Red::JobGroup& aJobGroup) {
         auto entityBuilder = entityBuilderWeak.Lock();
 
         if (!entityBuilder)
@@ -778,7 +796,7 @@ void App::ResourcePatchExtension::OnEntityPackageLoad(Red::JobQueue& aJobQueue, 
         }
     });
 
-    aJobQueue.Dispatch([entityBuilderWeak = aParams->entityBuilderWeak](const Red::JobGroup& aJobGroup) {
+    aJobQueue.Dispatch([entityBuilderWeak = aEntityBuilderWeak](const Red::JobGroup& aJobGroup) {
         auto entityBuilder = entityBuilderWeak.Lock();
 
         if (!entityBuilder)
@@ -830,15 +848,30 @@ void App::ResourcePatchExtension::OnPartPackageExtract(
     PatchPackageResults(aPartToken->resource, aResultObjects, false, true, false);
 }
 
-void App::ResourcePatchExtension::OnGarmentPackageExtract(Red::GarmentExtractionParams* aParams,
+// Cyberpunk 2.51 passes the extraction params split, with the part template BY VALUE: the original destroys the
+// handle at aPartTemplate. 2.5 ran this after the extraction and swapped params->partTemplate to re-run it per
+// patch; here the template is kept alive before the original consumes it, and each patch run gets its own handle.
+void App::ResourcePatchExtension::OnGarmentPackageExtract(Red::SharedPtr<Red::GarmentProcessingContext>* aContext,
+                                                          Red::Handle<Red::EntityTemplate>* aPartTemplate, void* a3,
                                                           const Red::JobGroup& aJobGroup)
 {
-    const auto& patchList = GetPatchList(aParams->partTemplate->path);
+    const auto fromJobRunner = s_extractComponentsSites.Contains(reinterpret_cast<uintptr_t>(_ReturnAddress()));
+
+    Red::Handle<Red::EntityTemplate> partTemplate;
+    if (fromJobRunner && aPartTemplate)
+    {
+        partTemplate = *aPartTemplate;
+    }
+
+    ExtractComponentsHook::original(aContext, aPartTemplate, a3, aJobGroup);
+
+    if (!partTemplate)
+        return;
+
+    const auto& patchList = GetPatchList(partTemplate->path);
 
     if (patchList.empty())
         return;
-
-    auto originalEntityTemplate = aParams->partTemplate;
 
     for (const auto& patchInstance : patchList)
     {
@@ -849,12 +882,12 @@ void App::ResourcePatchExtension::OnGarmentPackageExtract(Red::GarmentExtraction
 
         if (patchInstance->Modifies(EntityTemplateComponentsProp))
         {
-            aParams->partTemplate = patchResource;
-            Raw::GarmentAssembler::ExtractComponentsJob(aParams, aJobGroup);
+            // The by-value argument: constructed here, destroyed by the callee.
+            alignas(Red::Handle<Red::EntityTemplate>) std::byte argument[sizeof(Red::Handle<Red::EntityTemplate>)];
+            auto* patchTemplate = new (argument) Red::Handle<Red::EntityTemplate>(patchResource);
+            ExtractComponentsHook::original(aContext, patchTemplate, a3, aJobGroup);
         }
     }
-
-    aParams->partTemplate = originalEntityTemplate;
 }
 
 void App::ResourcePatchExtension::OnStreamingWorldLoad(Red::worldStreamingWorld* aWorld)

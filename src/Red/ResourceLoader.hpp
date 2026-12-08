@@ -23,7 +23,9 @@ constexpr auto LoadAsync = Core::RawFunc<
                           Red::SharedPtr<Red::ResourceToken<>>& aToken,
                           Red::ResourceRequest& aRequest)>();
 
+// Cyberpunk 2.51 inlined OnUpdate into the engine tick; this is the update it called (loader + 0x60).
+// It runs at the same place in the tick, but only while the loader is set (2.5 ran OnUpdate every tick).
 constexpr auto OnUpdate = Core::RawFunc<
-    /* addr = */ Red::AddressLib::ResourceLoader_OnUpdate,
-    /* type = */ void (*)(Red::ResourceLoader* aLoader)>();
+    /* addr = */ Red::AddressLib::ResourceLoader_UpdateQueue,
+    /* type = */ void (*)(void* aLoaderQueue)>();
 }

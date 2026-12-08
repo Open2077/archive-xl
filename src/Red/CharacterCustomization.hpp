@@ -44,11 +44,30 @@ namespace Raw::CharacterCustomizationFeetController
 //     /* type = */ void (*)(Red::game::ui::CharacterCustomizationFeetController* aComponent,
 //                           Red::Handle<Red::Entity>& aOwner)>();
 
-constexpr auto CheckState = Core::RawFunc<
-    /* addr = */ Red::AddressLib::CharacterCustomizationFeetController_CheckState,
-    /* type = */ void (*)(Red::game::ui::CharacterCustomizationFeetController* aComponent,
-                          Red::CharacterBodyPartState& aLiftedState,
-                          Red::CharacterBodyPartState& aFlatState)>();
+// Cyberpunk 2.51 inlined CheckState (lifted / flat states) into UpdateState, which then calls the
+// controllers' shared ApplyState virtual (vtable +0x2A8) twice: lifted with the part at +0xD0, then flat with
+// the part at +0x120. The two states are always complementary (or both Undefined).
+using LiftedPart = Core::OffsetPtr<0xD0, uint8_t>;
+using FlatPart = Core::OffsetPtr<0x120, uint8_t>;
+
+constexpr auto UpdateState = Core::RawFunc<
+    /* addr = */ Red::AddressLib::CharacterCustomizationFeetController_UpdateState,
+    /* type = */ void (*)(Red::game::ui::CharacterCustomizationFeetController* aComponent)>();
+
+// The ApplyState call sites in UpdateState: `call r10` (41 FF D2) at +0x107 (lifted) and +0x176 (flat).
+constexpr uintptr_t ApplyLiftedCallOffset = 0x107;
+constexpr uintptr_t ApplyFlatCallOffset = 0x176;
+}
+
+namespace Raw::CharacterCustomizationController
+{
+// (controller, state, part data, part info, const WeakHandle<controller>& self) - shared by the controllers.
+using ApplyState = uint64_t (*)(Red::ISerializable* aController, Red::CharacterBodyPartState aState, void* aPart,
+                                void* aPartInfo, void* aSelf);
+
+constexpr auto ApplyStateFunc = Core::RawFunc<
+    /* addr = */ Red::AddressLib::CharacterCustomizationController_ApplyState,
+    /* type = */ ApplyState>();
 }
 
 namespace Raw::CharacterCustomizationState

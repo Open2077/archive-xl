@@ -83,7 +83,9 @@ constexpr auto ExtractComponentsJob = Core::RawFunc<
     /* addr = */ Red::AddressLib::EntityBuilder_ExtractComponentsJob,
     /* type = */ void (*)(Red::EntityBuilderJobParams* aParams, void* a2)>();
 
-constexpr auto ScheduleExtractComponentsJob = Core::RawFunc<
-    /* addr = */ Red::AddressLib::EntityBuilder_ScheduleExtractComponentsJob,
-    /* type = */ void (*)(Red::JobQueue& aJobQueue, void* a2, Red::EntityBuilderJobParams* aParams)>();
+// Cyberpunk 2.51 inlined ScheduleExtractComponentsJob (2.5: (JobQueue&, void*, EntityBuilderJobParams*)) into
+// its only caller, which takes the builder and the queue and schedules the extraction on that queue at its end.
+constexpr auto ScheduleExtractComponents = Core::RawFunc<
+    /* addr = */ Red::AddressLib::EntityBuilder_ScheduleExtractComponents,
+    /* type = */ void (*)(Red::WeakPtr<Red::EntityBuilder>& aBuilder, Red::JobQueue& aJobQueue)>();
 }

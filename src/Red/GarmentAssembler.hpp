@@ -19,56 +19,8 @@ struct GarmentAssemblerState
 };
 RED4EXT_ASSERT_SIZE(GarmentAssemblerState, 0x18);
 
-struct GarmentItemAddRequest
-{
-    Handle<AppearanceDefinition> apperance; // 00
-    uint64_t hash;                          // 10
-    int32_t offset;                         // 18
-};
-RED4EXT_ASSERT_SIZE(GarmentItemAddRequest, 0x20);
-RED4EXT_ASSERT_OFFSET(GarmentItemAddRequest, apperance, 0x00);
-RED4EXT_ASSERT_OFFSET(GarmentItemAddRequest, hash, 0x10);
-RED4EXT_ASSERT_OFFSET(GarmentItemAddRequest, offset, 0x18);
-
-struct GarmentItemAddCustomRequest
-{
-    Handle<AppearanceDefinition> apperance;      // 00
-    DynArray<AppearancePartOverrides> overrides; // 10
-    uint64_t hash;                               // 20
-    int32_t offset;                              // 28
-};
-RED4EXT_ASSERT_SIZE(GarmentItemAddCustomRequest, 0x30);
-RED4EXT_ASSERT_OFFSET(GarmentItemAddCustomRequest, apperance, 0x00);
-RED4EXT_ASSERT_OFFSET(GarmentItemAddCustomRequest, overrides, 0x10);
-RED4EXT_ASSERT_OFFSET(GarmentItemAddCustomRequest, hash, 0x20);
-RED4EXT_ASSERT_OFFSET(GarmentItemAddCustomRequest, offset, 0x28);
-
-struct GarmentItemChangeRequest
-{
-    Handle<AppearanceDefinition> apperance; // 00
-    uint64_t hash;                          // 10
-};
-RED4EXT_ASSERT_SIZE(GarmentItemChangeRequest, 0x18);
-RED4EXT_ASSERT_OFFSET(GarmentItemChangeRequest, apperance, 0x00);
-RED4EXT_ASSERT_OFFSET(GarmentItemChangeRequest, hash, 0x10);
-
-struct GarmentItemChangeCustomRequest
-{
-    Handle<AppearanceDefinition> apperance;      // 00
-    DynArray<AppearancePartOverrides> overrides; // 10
-    uint64_t hash;                               // 20
-};
-RED4EXT_ASSERT_SIZE(GarmentItemChangeCustomRequest, 0x28);
-RED4EXT_ASSERT_OFFSET(GarmentItemChangeCustomRequest, apperance, 0x00);
-RED4EXT_ASSERT_OFFSET(GarmentItemChangeCustomRequest, overrides, 0x10);
-RED4EXT_ASSERT_OFFSET(GarmentItemChangeCustomRequest, hash, 0x20);
-
-struct GarmentItemRemoveRequest
-{
-    uint64_t hash; // 00
-};
-RED4EXT_ASSERT_SIZE(GarmentItemRemoveRequest, 0x8);
-RED4EXT_ASSERT_OFFSET(GarmentItemRemoveRequest, hash, 0x0);
+// Cyberpunk 2.51 removed the Add/AddCustom/Change/ChangeCustom/Remove request structs: their fields are now
+// passed in registers to the state primitives (see Raw::GarmentAssemblerState).
 
 struct GarmentProcessingContext
 {
@@ -89,10 +41,12 @@ struct GarmentLoadingParams
     Handle<Entity> entity; // 00
 };
 
+// The record of the extraction job (2.5 passed it to ExtractComponentsJob; 2.51 passes its fields).
 struct GarmentExtractionParams
 {
     Handle<entEntityTemplate> partTemplate;      // 00
     SharedPtr<GarmentProcessingContext> context; // 10
+    void* unk20;                                 // 20
 };
 }
 
@@ -102,18 +56,41 @@ constexpr auto FindState = Core::RawFunc<
     /* addr = */ Red::AddressLib::GarmentAssembler_FindState,
     /* type = */ uintptr_t (*)(uintptr_t, Red::GarmentAssemblerState* aOut, Red::WeakHandle<Red::ent::Entity>&)>();
 
-constexpr auto RemoveItem = Core::RawFunc<
-    /* addr = */ Red::AddressLib::GarmentAssembler_RemoveItem,
-    /* type = */ bool (*)(uintptr_t, Red::WeakHandle<Red::ent::Entity>&, Red::GarmentItemRemoveRequest&)>();
+// Cyberpunk 2.51 inlined ProcessGarment (2.5: (out, a2, a3, params)) into its four callers; this is the job
+// builder it called, the same arguments with the job group inserted second. Skipped by the game when the
+// garment hook interface global is set (as in 2.5).
+using ProcessGarmentJob = Red::SharedPtr<Red::GarmentProcessingContext>& (*)(
+    Red::SharedPtr<Red::GarmentProcessingContext>& aProcessor, Red::JobGroup* aJobGroup, uintptr_t a2, uintptr_t a3,
+    Red::GarmentLoadingParams* aParams);
 
-constexpr auto ProcessGarment = Core::RawFunc<
-    /* addr = */ Red::AddressLib::GarmentAssembler_ProcessGarment,
-    /* type = */ uintptr_t (*)(Red::SharedPtr<Red::GarmentProcessingContext>& aProcessor, uintptr_t a2, uintptr_t a3,
-                               Red::GarmentLoadingParams* aParams)>();
+constexpr auto ProcessGarmentJobFunc = Core::RawFunc<
+    /* addr = */ Red::AddressLib::GarmentAssembler_ProcessGarmentJob,
+    /* type = */ ProcessGarmentJob>();
 
-constexpr auto ExtractComponentsJob = Core::RawFunc<
+// The four inlined ProcessGarment copies: {caller, offset of the call rel32 to ProcessGarmentJob}.
+constexpr std::pair<uint32_t, uintptr_t> ProcessGarmentCallSites[] = {
+    {Red::AddressLib::GarmentAssembler_ProcessGarment1, 0x11B},
+    {Red::AddressLib::GarmentAssembler_ProcessGarment2, 0x644},
+    {Red::AddressLib::GarmentAssembler_RemoveItems2, 0x3DA},
+    {Red::AddressLib::GarmentAssembler_ProcessGarment3, 0x5BD},
+};
+
+// Cyberpunk 2.51 split the params of ExtractComponentsJob (2.5: (GarmentExtractionParams*, const JobGroup&)):
+// (&params->context, params->partTemplate passed BY VALUE - the callee destroys the handle at aPartTemplate -,
+// &params->unk20, job group). Declared with a pointer so hooks control the handle's lifetime.
+using ExtractComponentsJob = void (*)(Red::SharedPtr<Red::GarmentProcessingContext>* aContext,
+                                      Red::Handle<Red::EntityTemplate>* aPartTemplate, void* a3,
+                                      const Red::JobGroup& aJobGroup);
+
+constexpr auto ExtractComponentsJobFunc = Core::RawFunc<
     /* addr = */ Red::AddressLib::GarmentAssembler_ExtractComponentsJob,
-    /* type = */ void (*)(Red::GarmentExtractionParams* aParams, const Red::JobGroup& aJobGroup)>();
+    /* type = */ ExtractComponentsJob>();
+
+// The 2.5 call site: the job runner, which passes a fresh copy of params->partTemplate.
+// 2.51 also calls ExtractComponentsJob from a new linked-template loop (2655672041), which 2.5 did not have.
+constexpr std::pair<uint32_t, uintptr_t> ExtractComponentsJobCallSites[] = {
+    {Red::AddressLib::GarmentAssembler_ExtractComponentsJobRunner, 0x90},
+};
 
 using ProcessMesh = void (*)(Red::GarmentProcessingContext* aProcessor,
                              uint32_t aIndex,
@@ -137,19 +114,48 @@ constexpr auto OnGameDetach = Core::RawFunc<
 
 namespace Raw::GarmentAssemblerState
 {
-constexpr auto AddItem = Core::RawFunc<
-    /* addr = */ Red::AddressLib::GarmentAssemblerState_AddItem,
-    /* type = */ bool (*)(Red::GarmentAssemblerState* aState, Red::GarmentItemAddRequest&)>();
+// Cyberpunk 2.51 inlined AddItem, AddCustomItem, ChangeItem, ChangeCustomItem and RemoveItem. Each inlined copy
+// calls FindState, then these state primitives in the same order as the 2.5 functions:
+//   Add:          InsertItem(state, app, hash, offset, a5), then the part insert (custom: ApplyOverrides)
+//   Change:       EraseItem(state, hash, a5), a cleanup, InsertItem(state, app, hash, 0, a5), part insert / ApplyOverrides
+//   Remove:       EraseItem(state, hash, offset), a cleanup
+using InsertItem = bool (*)(Red::GarmentAssemblerState* aState, Red::Handle<Red::AppearanceDefinition>* aAppearance,
+                            uint64_t aHash, int32_t aOffset, int32_t a5);
+using EraseItem = bool (*)(Red::GarmentAssemblerState* aState, uint64_t aHash, int32_t aOffset);
+using ApplyOverrides = bool (*)(Red::GarmentAssemblerState* aState,
+                                Red::DynArray<Red::AppearancePartOverrides>* aOverrides, uint64_t aHash, int32_t a4);
 
-constexpr auto AddCustomItem = Core::RawFunc<
-    /* addr = */ Red::AddressLib::GarmentAssemblerState_AddCustomItem,
-    /* type = */ bool (*)(Red::GarmentAssemblerState* aState, Red::GarmentItemAddCustomRequest&)>();
+constexpr auto InsertItemFunc = Core::RawFunc<
+    /* addr = */ Red::AddressLib::GarmentAssemblerState_InsertItem,
+    /* type = */ InsertItem>();
 
-constexpr auto ChangeItem = Core::RawFunc<
-    /* addr = */ Red::AddressLib::GarmentAssemblerState_ChangeItem,
-    /* type = */ bool (*)(Red::GarmentAssemblerState* aState, Red::GarmentItemChangeRequest&)>();
+constexpr auto EraseItemFunc = Core::RawFunc<
+    /* addr = */ Red::AddressLib::GarmentAssemblerState_EraseItem,
+    /* type = */ EraseItem>();
 
-constexpr auto ChangeCustomItem = Core::RawFunc<
-    /* addr = */ Red::AddressLib::GarmentAssemblerState_ChangeCustomItem,
-    /* type = */ bool (*)(Red::GarmentAssemblerState* aState, Red::GarmentItemChangeCustomRequest&)>();
+constexpr auto ApplyOverridesFunc = Core::RawFunc<
+    /* addr = */ Red::AddressLib::GarmentAssemblerState_ApplyOverrides,
+    /* type = */ ApplyOverrides>();
+
+// Call sites {caller, offset of the call rel32}, read from the 2.51 disassembly and checked at load.
+constexpr std::pair<uint32_t, uintptr_t> AddInsertCallSites[] = {
+    {Red::AddressLib::GarmentAssembler_AddItems, 0x266}, // AddCustomItem
+    {Red::AddressLib::GarmentAssembler_AddItems, 0x3F2}, // AddItem
+};
+constexpr std::pair<uint32_t, uintptr_t> ChangeInsertCallSites[] = {
+    {Red::AddressLib::GarmentAssembler_ChangeItems, 0x228}, // ChangeCustomItem
+    {Red::AddressLib::GarmentAssembler_ChangeItems, 0x37C}, // ChangeItem
+};
+constexpr std::pair<uint32_t, uintptr_t> RemoveEraseCallSites[] = {
+    {Red::AddressLib::GarmentAssembler_RemoveItems1, 0x7D},
+    {Red::AddressLib::GarmentAssembler_RemoveItems2, 0x82},
+};
+constexpr std::pair<uint32_t, uintptr_t> ChangeEraseCallSites[] = {
+    {Red::AddressLib::GarmentAssembler_ChangeItems, 0x1F6}, // ChangeCustomItem
+    {Red::AddressLib::GarmentAssembler_ChangeItems, 0x34F}, // ChangeItem
+};
+constexpr std::pair<uint32_t, uintptr_t> OverridesCallSites[] = {
+    {Red::AddressLib::GarmentAssembler_AddItems, 0x27F},    // AddCustomItem
+    {Red::AddressLib::GarmentAssembler_ChangeItems, 0x240}, // ChangeCustomItem
+};
 }

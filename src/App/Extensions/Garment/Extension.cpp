@@ -1,6 +1,7 @@
 #include "Extension.hpp"
 #include "App/Extensions/Customization/Extension.hpp"
 #include "App/Shared/ResourcePathRegistry.hpp"
+#include "App/Utils/CallSites.hpp"
 #include "Core/Facades/Container.hpp"
 #include "Red/Entity.hpp"
 #include "Red/TweakDB.hpp"
@@ -27,6 +28,31 @@ constexpr auto DummyAppearancePartPath = Red::ResourcePath(R"(#non_existing_part
 
 Red::SharedSpinLock s_dynamicTagsLock;
 Core::Map<uint64_t, Core::Vector<Red::CName>> s_dynamicTagsCache;
+
+// Cyberpunk 2.51: the 2.5 hooks were on functions the game now inlines. The replacements hook functions that
+// are also reached from other places, so each detour checks its return address against the call sites of the
+// inlined 2.5 functions (resolved and verified at load) and only then runs the 2.5 logic.
+struct InsertItemTag {};
+struct EraseItemTag {};
+struct ApplyOverridesTag {};
+struct ProcessGarmentTag {};
+
+using InsertItemHook = App::CallSites::DirectHook<InsertItemTag, Raw::GarmentAssemblerState::InsertItem>;
+using EraseItemHook = App::CallSites::DirectHook<EraseItemTag, Raw::GarmentAssemblerState::EraseItem>;
+using ApplyOverridesHook = App::CallSites::DirectHook<ApplyOverridesTag, Raw::GarmentAssemblerState::ApplyOverrides>;
+using ProcessGarmentHook = App::CallSites::DirectHook<ProcessGarmentTag, Raw::GarmentAssembler::ProcessGarmentJob>;
+
+App::CallSites::ReturnSet<2> s_addInsertSites;     // AddItem, AddCustomItem
+App::CallSites::ReturnSet<2> s_changeInsertSites;  // ChangeItem, ChangeCustomItem
+App::CallSites::ReturnSet<2> s_removeEraseSites;   // the two inlined RemoveItem
+App::CallSites::ReturnSet<2> s_changeEraseSites;   // ChangeItem, ChangeCustomItem
+App::CallSites::ReturnSet<2> s_overridesSites;     // AddCustomItem, ChangeCustomItem
+App::CallSites::ReturnSet<4> s_processGarmentSites; // the four inlined ProcessGarment
+
+inline uintptr_t ReturnAddress(void* aAddress)
+{
+    return reinterpret_cast<uintptr_t>(aAddress);
+}
 }
 
 std::string_view App::GarmentExtension::GetName()
@@ -43,12 +69,8 @@ bool App::GarmentExtension::Load()
     Hook<Raw::AppearanceChanger::GetSuffixes>(&OnResolveSuffixes).OrThrow();
     HookAfter<Raw::AppearanceNameVisualTagsPreset::GetVisualTags>(&OnGetVisualTags).OrThrow();
     HookAfter<Raw::GarmentAssembler::FindState>(&OnFindState).OrThrow();
-    HookBefore<Raw::GarmentAssemblerState::AddItem>(&OnAddItem).OrThrow();
-    HookBefore<Raw::GarmentAssemblerState::AddCustomItem>(&OnAddCustomItem).OrThrow();
-    HookBefore<Raw::GarmentAssemblerState::ChangeItem>(&OnChangeItem).OrThrow();
-    HookBefore<Raw::GarmentAssemblerState::ChangeCustomItem>(&OnChangeCustomItem).OrThrow();
-    HookBefore<Raw::GarmentAssembler::RemoveItem>(&OnRemoveItem).OrThrow();
-    Hook<Raw::GarmentAssembler::ProcessGarment>(&OnProcessGarment).OrThrow();
+    if (!AttachStateHooks())
+        throw std::runtime_error("Cyberpunk 2.51 garment state call sites not found, garment overrides disabled.");
     HookWrap<Raw::GarmentAssembler::ProcessSkinnedMesh>(&OnProcessGarmentMesh).OrThrow();
     HookWrap<Raw::GarmentAssembler::ProcessMorphedMesh>(&OnProcessGarmentMesh).OrThrow();
     HookBefore<Raw::GarmentAssembler::OnGameDetach>(&OnGameDetach).OrThrow();
@@ -78,12 +100,7 @@ bool App::GarmentExtension::Unload()
     Unhook<Raw::AppearanceChanger::GetSuffixes>();
     Unhook<Raw::AppearanceNameVisualTagsPreset::GetVisualTags>();
     Unhook<Raw::GarmentAssembler::FindState>();
-    Unhook<Raw::GarmentAssemblerState::AddItem>();
-    Unhook<Raw::GarmentAssemblerState::AddCustomItem>();
-    Unhook<Raw::GarmentAssemblerState::ChangeItem>();
-    Unhook<Raw::GarmentAssemblerState::ChangeCustomItem>();
-    Unhook<Raw::GarmentAssembler::RemoveItem>();
-    Unhook<Raw::GarmentAssembler::ProcessGarment>();
+    DetachStateHooks();
     Unhook<Raw::GarmentAssembler::ProcessSkinnedMesh>();
     Unhook<Raw::GarmentAssembler::ProcessMorphedMesh>();
     Unhook<Raw::GarmentAssembler::OnGameDetach>();
@@ -445,92 +462,169 @@ void App::GarmentExtension::OnFindState(uintptr_t, Red::GarmentAssemblerState* a
     }
 }
 
+bool App::GarmentExtension::AttachStateHooks()
+{
+    using namespace Raw::GarmentAssemblerState;
+    using Raw::GarmentAssembler::ProcessGarmentCallSites;
+
+    const auto insertItem = CallSites::ResolveFunction(Red::AddressLib::GarmentAssemblerState_InsertItem);
+    const auto eraseItem = CallSites::ResolveFunction(Red::AddressLib::GarmentAssemblerState_EraseItem);
+    const auto applyOverrides = CallSites::ResolveFunction(Red::AddressLib::GarmentAssemblerState_ApplyOverrides);
+    const auto processGarment = CallSites::ResolveFunction(Red::AddressLib::GarmentAssembler_ProcessGarmentJob);
+
+    // Every call site must hold the expected call before anything is hooked: a wrong filter would silently
+    // run the overrides on the wrong path.
+    if (!CallSites::ResolveDirectCalls(AddInsertCallSites, insertItem, s_addInsertSites) ||
+        !CallSites::ResolveDirectCalls(ChangeInsertCallSites, insertItem, s_changeInsertSites) ||
+        !CallSites::ResolveDirectCalls(RemoveEraseCallSites, eraseItem, s_removeEraseSites) ||
+        !CallSites::ResolveDirectCalls(ChangeEraseCallSites, eraseItem, s_changeEraseSites) ||
+        !CallSites::ResolveDirectCalls(OverridesCallSites, applyOverrides, s_overridesSites) ||
+        !CallSites::ResolveDirectCalls(ProcessGarmentCallSites, processGarment, s_processGarmentSites))
+    {
+        LogError("[{}] The Cyberpunk 2.51 call sites of the garment state functions were not found.", ExtensionName);
+        return false;
+    }
+
+    if (!InsertItemHook::Attach(insertItem, &OnInsertItem) ||
+        !EraseItemHook::Attach(eraseItem, &OnEraseItem) ||
+        !ApplyOverridesHook::Attach(applyOverrides, &OnApplyOverrides) ||
+        !ProcessGarmentHook::Attach(processGarment, &OnProcessGarment))
+    {
+        DetachStateHooks();
+        return false;
+    }
+
+    return true;
+}
+
+void App::GarmentExtension::DetachStateHooks()
+{
+    InsertItemHook::Detach();
+    EraseItemHook::Detach();
+    ApplyOverridesHook::Detach();
+    ProcessGarmentHook::Detach();
+}
+
+// Shared by the four inlined Add/Change requests. 2.5 hooked AddItem / AddCustomItem / ChangeItem /
+// ChangeCustomItem before their body, which starts with this call; other callers are left alone.
+bool App::GarmentExtension::OnInsertItem(Red::GarmentAssemblerState* aState,
+                                         Red::Handle<Red::AppearanceDefinition>* aAppearance, uint64_t aHash,
+                                         int32_t aOffset, int32_t a5)
+{
+    const auto returnAddress = ReturnAddress(_ReturnAddress());
+
+    if (aAppearance)
+    {
+        if (s_addInsertSites.Contains(returnAddress))
+        {
+            OnAddItem(aState, *aAppearance, aHash, aOffset);
+        }
+        else if (s_changeInsertSites.Contains(returnAddress))
+        {
+            OnChangeItem(aState, *aAppearance, aHash);
+        }
+    }
+
+    return InsertItemHook::original(aState, aAppearance, aHash, aOffset, a5);
+}
+
+// The first state call of the inlined RemoveItem and of the inlined ChangeItem / ChangeCustomItem.
+bool App::GarmentExtension::OnEraseItem(Red::GarmentAssemblerState* aState, uint64_t aHash, int32_t aOffset)
+{
+    const auto returnAddress = ReturnAddress(_ReturnAddress());
+
+    if (s_removeEraseSites.Contains(returnAddress))
+    {
+        OnRemoveItem(aState, aHash);
+    }
+    else if (s_changeEraseSites.Contains(returnAddress))
+    {
+        OnChangeEraseItem(aState, aHash);
+    }
+
+    return EraseItemHook::original(aState, aHash, aOffset);
+}
+
+// The part overrides of the inlined AddCustomItem / ChangeCustomItem (the request field 2.5 read them from).
+bool App::GarmentExtension::OnApplyOverrides(Red::GarmentAssemblerState* aState,
+                                             Red::DynArray<Red::AppearancePartOverrides>* aOverrides, uint64_t aHash,
+                                             int32_t a4)
+{
+    if (aOverrides && s_overridesSites.Contains(ReturnAddress(_ReturnAddress())))
+    {
+        OnCustomItemOverrides(aState, aHash, *aOverrides);
+    }
+
+    return ApplyOverridesHook::original(aState, aOverrides, aHash, a4);
+}
+
 void App::GarmentExtension::OnAddItem(Red::GarmentAssemblerState* aState,
-                                           Red::GarmentItemAddRequest& aRequest)
+                                      Red::Handle<Red::AppearanceDefinition>& aAppearance, uint64_t aHash,
+                                      int32_t aOffset)
 {
     std::unique_lock _(s_mutex);
     if (auto& entityState = s_stateManager->FindEntityState(aState->unk00))
     {
 #ifndef NDEBUG
         LogDebug("[{}] [event=AddItem entity={} item={} app={}]",
-                 ExtensionName, entityState->GetName(), aRequest.hash, aRequest.apperance->name.ToString());
+                 ExtensionName, entityState->GetName(), aHash, aAppearance->name.ToString());
 #endif
 
-        UpdatePartAttributes(entityState, aRequest.apperance);
-        RegisterOffsetOverrides(entityState, aRequest.hash, aRequest.apperance, aRequest.offset);
-        RegisterComponentOverrides(entityState, aRequest.hash, aRequest.apperance);
-    }
-}
-
-void App::GarmentExtension::OnAddCustomItem(Red::GarmentAssemblerState* aState,
-                                                 Red::GarmentItemAddCustomRequest& aRequest)
-{
-    std::unique_lock _(s_mutex);
-    if (auto& entityState = s_stateManager->FindEntityState(aState->unk00))
-    {
-#ifndef NDEBUG
-        LogDebug("[{}] [event=AddCustomItem entity={} item={} app={}]",
-                 ExtensionName, entityState->GetName(), aRequest.hash, aRequest.apperance->name.ToString());
-#endif
-
-        UpdatePartAttributes(entityState, aRequest.apperance);
-        RegisterOffsetOverrides(entityState, aRequest.hash, aRequest.apperance, aRequest.offset);
-        RegisterComponentOverrides(entityState, aRequest.hash, aRequest.apperance);
-        RegisterComponentOverrides(entityState, aRequest.hash, aRequest.overrides);
+        UpdatePartAttributes(entityState, aAppearance);
+        RegisterOffsetOverrides(entityState, aHash, aAppearance, aOffset);
+        RegisterComponentOverrides(entityState, aHash, aAppearance);
     }
 }
 
 void App::GarmentExtension::OnChangeItem(Red::GarmentAssemblerState* aState,
-                                              Red::GarmentItemChangeRequest& aRequest)
+                                         Red::Handle<Red::AppearanceDefinition>& aAppearance, uint64_t aHash)
 {
     std::unique_lock _(s_mutex);
     if (auto& entityState = s_stateManager->FindEntityState(aState->unk00))
     {
 #ifndef NDEBUG
         LogDebug("[{}] [event=ChangeItem entity={} item={} app={}]",
-                 ExtensionName, entityState->GetName(), aRequest.hash, aRequest.apperance->name.ToString());
+                 ExtensionName, entityState->GetName(), aHash, aAppearance->name.ToString());
 #endif
 
-        UnregisterComponentOverrides(entityState, aRequest.hash);
-        UpdatePartAttributes(entityState, aRequest.apperance);
-        RegisterComponentOverrides(entityState, aRequest.hash, aRequest.apperance);
+        UpdatePartAttributes(entityState, aAppearance);
+        RegisterComponentOverrides(entityState, aHash, aAppearance);
     }
 }
 
-void App::GarmentExtension::OnChangeCustomItem(Red::GarmentAssemblerState* aState,
-                                                    Red::GarmentItemChangeCustomRequest& aRequest)
+void App::GarmentExtension::OnCustomItemOverrides(Red::GarmentAssemblerState* aState, uint64_t aHash,
+                                                  Red::DynArray<Red::AppearancePartOverrides>& aOverrides)
+{
+    std::unique_lock _(s_mutex);
+    if (auto& entityState = s_stateManager->FindEntityState(aState->unk00))
+    {
+        RegisterComponentOverrides(entityState, aHash, aOverrides);
+    }
+}
+
+void App::GarmentExtension::OnChangeEraseItem(Red::GarmentAssemblerState* aState, uint64_t aHash)
+{
+    std::unique_lock _(s_mutex);
+    if (auto& entityState = s_stateManager->FindEntityState(aState->unk00))
+    {
+        UnregisterComponentOverrides(entityState, aHash);
+    }
+}
+
+// 2.5 locked the entity from the request and used GetEntityState. The inlined RemoveItem calls FindState
+// first, whose hook links the entity's state to aState->unk00 (creating it if needed), so the lookup by
+// pointer finds the same state.
+void App::GarmentExtension::OnRemoveItem(Red::GarmentAssemblerState* aState, uint64_t aHash)
 {
     std::unique_lock _(s_mutex);
     if (auto& entityState = s_stateManager->FindEntityState(aState->unk00))
     {
 #ifndef NDEBUG
-        LogDebug("[{}] [event=ChangeCustomItem entity={} item={} app={}]",
-                 ExtensionName, entityState->GetName(), aRequest.hash, aRequest.apperance->name.ToString());
+        LogDebug("[{}] [event=RemoveItem entity={} item={}]", ExtensionName, entityState->GetName(), aHash);
 #endif
 
-        UnregisterComponentOverrides(entityState, aRequest.hash);
-        UpdatePartAttributes(entityState, aRequest.apperance);
-        RegisterComponentOverrides(entityState, aRequest.hash, aRequest.apperance);
-        RegisterComponentOverrides(entityState, aRequest.hash, aRequest.overrides);
-    }
-}
-
-void App::GarmentExtension::OnRemoveItem(uintptr_t, Red::WeakHandle<Red::Entity>& aEntityWeak,
-                                              Red::GarmentItemRemoveRequest& aRequest)
-{
-    if (auto entity = aEntityWeak.Lock())
-    {
-        std::unique_lock _(s_mutex);
-        if (auto& entityState = s_stateManager->GetEntityState(entity))
-        {
-#ifndef NDEBUG
-            LogDebug("[{}] [event=RemoveItem entity={} item={}]",
-                     ExtensionName, entityState->GetName(), aRequest.hash);
-#endif
-
-            UnregisterOffsetOverrides(entityState, aRequest.hash);
-            UnregisterComponentOverrides(entityState, aRequest.hash);
-        }
+        UnregisterOffsetOverrides(entityState, aHash);
+        UnregisterComponentOverrides(entityState, aHash);
     }
 }
 
@@ -546,11 +640,14 @@ void App::GarmentExtension::OnRegisterPart(uintptr_t, Red::Handle<Red::EntityTem
     UpdatePartAssignments(aComponentStorage->components, aPart->path);
 }
 
-uintptr_t App::GarmentExtension::OnProcessGarment(Red::SharedPtr<Red::GarmentProcessingContext>& aProcessor, uintptr_t a2,
-                                                       uintptr_t a3, Red::GarmentLoadingParams* aParams)
+// 2.5 hooked ProcessGarment, which 2.51 inlines into four callers. Those copies call this job builder, which is
+// also called by two functions 2.5 did not route through ProcessGarment: only the four copies run the logic.
+Red::SharedPtr<Red::GarmentProcessingContext>& App::GarmentExtension::OnProcessGarment(
+    Red::SharedPtr<Red::GarmentProcessingContext>& aProcessor, Red::JobGroup* aJobGroup, uintptr_t a2, uintptr_t a3,
+    Red::GarmentLoadingParams* aParams)
 {
-    if (!aParams)
-        return Raw::GarmentAssembler::ProcessGarment(aProcessor, a2, a3, aParams);
+    if (!aParams || !s_processGarmentSites.Contains(ReturnAddress(_ReturnAddress())))
+        return ProcessGarmentHook::original(aProcessor, aJobGroup, a2, a3, aParams);
 
     std::unique_lock _(s_mutex);
     if (auto& entityState = s_stateManager->FindEntityState(aParams->entity))
@@ -562,7 +659,7 @@ uintptr_t App::GarmentExtension::OnProcessGarment(Red::SharedPtr<Red::GarmentPro
         UpdateDynamicAttributes(entityState);
     }
 
-    auto result = Raw::GarmentAssembler::ProcessGarment(aProcessor, a2, a3, aParams);
+    auto& result = ProcessGarmentHook::original(aProcessor, aJobGroup, a2, a3, aParams);
 
     s_stateManager->LinkEntityToAssembler(aParams->entity, aProcessor);
 

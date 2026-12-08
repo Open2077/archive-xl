@@ -21,8 +21,13 @@ public:
 
 private:
     static void OnInitializeSlots(Red::game::AttachmentSlots* aComponent, Red::DynArray<Red::TweakDBID>& aSlotIDs);
-    static bool OnSlotSpawningCheck(Red::game::AttachmentSlots* aComponent, Red::TweakDBID aSlotID);
+    static bool OnSlotSpawningCheck(Red::ITransactionSystem* aSystem, Red::Entity* aOwner, Red::TweakDBID aSlotID);
     static void OnAttachTPP(Red::game::TPPRepresentationComponent* aComponent, uintptr_t);
+    static bool IsExtraAffectedSlot(Red::TweakDBID aSlotID);
+    static void OnItemEquippedTPP(Red::game::TPPRepresentationComponent* aComponent, Red::TweakDBID aItemID,
+                                  Red::TweakDBID aSlotID);
+    static void OnItemUnequippedTPP(Red::game::TPPRepresentationComponent* aComponent, Red::TweakDBID aItemID,
+                                    Red::TweakDBID aSlotID);
     static void OnSlotCheckTPP(bool& aAffected, Red::TweakDBID aSlotID);
     // static void OnItemChangeTPP(Raw::TPPRepresentationComponent::SlotListenerCallback aCallback,
     //                             Red::game::TPPRepresentationComponent* aComponent,
@@ -32,13 +37,17 @@ private:
     static void OnCheckBodyState(Red::game::ui::CharacterCustomizationGenitalsController* aComponent,
                                  Red::CharacterBodyPartState& aUpperState,
                                  Red::CharacterBodyPartState& aBottomState);
+    static bool AttachFeetStateHook();
+    static uint64_t OnApplyState(Red::ISerializable* aController, Red::CharacterBodyPartState aState, void* aPart,
+                                 void* aPartInfo, void* aSelf);
     static void OnCheckFeetState(Red::game::ui::CharacterCustomizationFeetController* aComponent,
                                  Red::CharacterBodyPartState& aLiftedState,
                                  Red::CharacterBodyPartState& aFlatState);
     static bool OnGetSuffixValue(Raw::AppearanceChanger::GetSuffixValuePtr aOriginalFunc,
                                  const Red::ItemID& aItemID, uint64_t a2, Red::Handle<Red::GameObject>& aOwner,
                                  const Red::TweakDBID& aSuffixRecordID, Red::CString& aResult);
-    static void* OnUpdateWithExclusiveLock(void*, void*, void*, void*);
+    static bool AttachLockedUpdateHook();
+    static bool OnLockedSlotsUpdate(Red::game::AttachmentSlots* aSlots, void* a2, void* a3, void* a4, uint8_t a5);
 
     static bool IsVisualTagActive(Red::Handle<Red::Entity>& aOwner, Red::TweakDBID aBaseSlotID, Red::CName aVisualTag,
                                   Red::TweakDBID aEquippedItemID = {});

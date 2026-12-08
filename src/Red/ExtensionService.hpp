@@ -1,5 +1,6 @@
 #pragma once
 
+// Cyberpunk 2.51: new hashes, same signatures (see Library.hpp).
 namespace Raw::ExtensionService
 {
 constexpr auto Bootstrap = Core::RawFunc<
