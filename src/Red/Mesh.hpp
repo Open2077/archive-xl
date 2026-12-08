@@ -24,13 +24,22 @@ constexpr auto PostLoad = Core::RawFunc<
     /* addr = */ Red::AddressLib::CMesh_PostLoad,
     /* type = */ void (*)(Red::CMesh* aResource, Red::PostLoadParams* a2)>();
 
-constexpr auto GetAppearance = Core::RawFunc<
-    /* addr = */ Red::AddressLib::CMesh_GetAppearance,
-    /* type = */ Red::Handle<Red::mesh::MeshAppearance>& (*)(Red::CMesh* aMesh, Red::CName aAppearance)>();
-
 constexpr auto FindAppearance = Core::RawFunc<
     /* addr = */ Red::AddressLib::CMesh_FindAppearance,
     /* type = */ Red::Handle<Red::mesh::MeshAppearance>& (*)(Red::CMesh* aMesh, Red::CName aAppearance)>();
+
+// Set at runtime by the engine: read it, never hard-code it.
+using DefaultAppearanceName = Core::RawPtr<Red::AddressLib::CMesh_DefaultAppearanceName, Red::CName>;
+
+// Cyberpunk 2.51 inlined GetAppearance: the named appearance, else the default one (as 2.5 did).
+inline Red::Handle<Red::mesh::MeshAppearance>& GetAppearance(Red::CMesh* aMesh, Red::CName aAppearance)
+{
+    auto& appearance = FindAppearance(aMesh, aAppearance);
+    if (appearance)
+        return appearance;
+
+    return FindAppearance(aMesh, DefaultAppearanceName::Ref());
+}
 
 constexpr auto LoadMaterialsAsync = Core::RawFunc<
     /* addr = */ Red::AddressLib::CMesh_LoadMaterialsAsync,

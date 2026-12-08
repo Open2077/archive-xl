@@ -45,16 +45,29 @@ private:
                                 Red::CName aAppearanceName,
                                 Red::TagList& aFinalTags);
     static void OnFindState(uintptr_t, Red::GarmentAssemblerState* aState, Red::WeakHandle<Red::Entity>& aEntityWeak);
-    static void OnAddItem(Red::GarmentAssemblerState* aState, Red::GarmentItemAddRequest&);
-    static void OnAddCustomItem(Red::GarmentAssemblerState* aState, Red::GarmentItemAddCustomRequest&);
-    static void OnChangeItem(Red::GarmentAssemblerState* aState, Red::GarmentItemChangeRequest&);
-    static void OnChangeCustomItem(Red::GarmentAssemblerState* aState, Red::GarmentItemChangeCustomRequest&);
-    static void OnRemoveItem(uintptr_t, Red::WeakHandle<Red::Entity>&, Red::GarmentItemRemoveRequest&);
+    // Cyberpunk 2.51: detours on the state primitives the inlined Add/Change/Remove requests share (see
+    // Raw::GarmentAssemblerState). They run the 2.5 logic only for the call sites of those requests.
+    static bool AttachStateHooks();
+    static void DetachStateHooks();
+    static bool OnInsertItem(Red::GarmentAssemblerState* aState, Red::Handle<Red::AppearanceDefinition>* aAppearance,
+                             uint64_t aHash, int32_t aOffset, int32_t a5);
+    static bool OnEraseItem(Red::GarmentAssemblerState* aState, uint64_t aHash, int32_t aOffset);
+    static bool OnApplyOverrides(Red::GarmentAssemblerState* aState,
+                                 Red::DynArray<Red::AppearancePartOverrides>* aOverrides, uint64_t aHash, int32_t a4);
+    static void OnAddItem(Red::GarmentAssemblerState* aState, Red::Handle<Red::AppearanceDefinition>& aAppearance,
+                          uint64_t aHash, int32_t aOffset);
+    static void OnChangeItem(Red::GarmentAssemblerState* aState, Red::Handle<Red::AppearanceDefinition>& aAppearance,
+                             uint64_t aHash);
+    static void OnCustomItemOverrides(Red::GarmentAssemblerState* aState, uint64_t aHash,
+                                      Red::DynArray<Red::AppearancePartOverrides>& aOverrides);
+    static void OnChangeEraseItem(Red::GarmentAssemblerState* aState, uint64_t aHash);
+    static void OnRemoveItem(Red::GarmentAssemblerState* aState, uint64_t aHash);
     static void OnRegisterPart(uintptr_t, Red::Handle<Red::EntityTemplate>& aPart,
                                Red::Handle<Red::ComponentsStorage>& aComponents,
                                Red::Handle<Red::AppearanceDefinition>& aAppearance);
-    static uintptr_t OnProcessGarment(Red::SharedPtr<Red::GarmentProcessingContext>& aProcessor, uintptr_t a2, uintptr_t a3,
-                                      Red::GarmentLoadingParams* aParams);
+    static Red::SharedPtr<Red::GarmentProcessingContext>& OnProcessGarment(
+        Red::SharedPtr<Red::GarmentProcessingContext>& aProcessor, Red::JobGroup* aJobGroup, uintptr_t a2,
+        uintptr_t a3, Red::GarmentLoadingParams* aParams);
     static void OnProcessGarmentMesh(Raw::GarmentAssembler::ProcessMesh aCallback,
                                      Red::GarmentProcessingContext* aProcessor,
                                      uint32_t, const Red::Handle<Red::EntityTemplate>& aPartTemplate,
