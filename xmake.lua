@@ -60,7 +60,8 @@ target("RED4ext.SDK")
     set_kind("headeronly")
     set_group("vendor")
     add_headerfiles("vendor/RED4ext.SDK/include/**.hpp")
-    add_includedirs("vendor/RED4ext.SDK/include/", { public = true })
+    -- vendor-patches: SDK headers adapted to Cyberpunk 2.51 (inlined or moved address hashes), searched before the SDK.
+    add_includedirs("vendor-patches/RED4ext.SDK/include/", "vendor/RED4ext.SDK/include/", { public = true })
 
 target("nameof")
     set_default(false)
