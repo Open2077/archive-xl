@@ -8,7 +8,8 @@ constexpr uint32_t Main = 240386859;
 constexpr uint32_t ExtensionService_Bootstrap = 2729382209;
 constexpr uint32_t ExtensionService_Shutdown = 2436305119;
 constexpr uint32_t ExtensionLoader_Configure = 1778061298;
-constexpr uint32_t ExtensionLoader_AddConfig = 1350506587;
+// Cyberpunk 2.51: new hash, same function and signature (2.5: 1350506587). Declared only, not called.
+constexpr uint32_t ExtensionLoader_AddConfig = 3288537620;
 
 // Cyberpunk 2.51 inlined AISpotPersistentDataArray::Reserve (2.5: 3842971216): ArchiveXL calls the
 // DynamicBuffer resize it wrapped with the array's move callback.
