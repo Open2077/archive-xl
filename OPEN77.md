@@ -1,4 +1,4 @@
-# ArchiveXL 1.28.0 + Open77 (Cyberpunk 2.5)
+# ArchiveXL 1.28.0 + Open77 (Cyberpunk 2.51)
 
 **Unofficial.** Branch `open77/1.28` of [Open2077/archive-xl](https://github.com/Open2077/archive-xl): the official
 [1.28.0](https://github.com/psiberx/cp2077-archive-xl/releases/tag/v1.28.0) (the first psiberx release for 2.5),
@@ -33,6 +33,17 @@ and the pending `MergeComponents` read freed memory. Open77 crash reports of 202
 with the `open77_vehicle_plates` `.app` patches): 9 crashes at `ArchiveXL.dll+0xF7342` / `+0xF7333` (a virtual
 call on a freed component). The merges now hold the extractor that owns the results. Upstream master has the
 same captures (checked against v1.28.8).
+
+## Cyberpunk 2.51 in 1.28.0-open77.3 (branch `open77/1.28-cyberpunk-2.51`)
+
+**This build runs on Cyberpunk 2077 2.51 only** (FILEVERSION 3.0.88.65183); use open77.2 on 2.5.
+2.51 is a recompile with heavy inlining: 27 of the address-library entries ArchiveXL uses are gone, so 2.5 builds
+stop the game at start ("Failed to find the address for the hash (1523060616)"). Every entry was matched against the
+2.51 executable by disassembly: 3 found under a new hash, 2 with a new signature, 22 folded into their callers and
+replaced by a stable caller/callee hook or a small C++ reimplementation (garment add/change/remove/process, entity
+builder extract job, attachment slots, buffer readers, resource loader update, factory index, mesh appearance...).
+The RED4ext SDK is patched the same way as Open77's own (`vendor-patches/`). Per-entry notes:
+Open77 `GameBuilds/2.51/port-archivexl-tweakxl.md`. World streaming and the open77.2 fix are unchanged.
 
 ## Building
 
